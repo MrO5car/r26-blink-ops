@@ -1,0 +1,25 @@
+name: r32-sigtest
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey:
+        description: 'pubkey'
+        required: false
+        default: ''
+      runner:
+        description: 'runner'
+        required: false
+        default: 'macos-15'
+permissions:
+  contents: read
+jobs:
+  sigtest:
+    runs-on: ${{ github.event.inputs.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: sigtest
+        env:
+          PUBKEY: ${{ github.event.inputs.pubkey }}
+        run: |
+          bash attest/run.sh
