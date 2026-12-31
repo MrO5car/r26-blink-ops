@@ -21,7 +21,7 @@ function stripHtml(s) {
   return s.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 }
 async function smsRows() {
-  const r = await fetch(SMS_URL, { headers: { 'user-agent': UA, 'accept': 'text/html' } });
+  const r = await fetch(SMS_URL + (SMS_URL.includes('?') ? '&' : '?') + 't=' + Date.now(), { headers: { 'user-agent': UA, 'accept': 'text/html', 'cache-control': 'no-cache', 'pragma': 'no-cache' } });
   const html = await r.text();
   const rows = [];
   for (const m of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) {
@@ -53,7 +53,7 @@ async function gql(token, query, variables) {
   page.on('requestfailed', r => { const u = r.url(); if (/blink\.sv|geetest|geevisit|receivesmsonline/.test(u)) log('REQFAIL', r.method(), u.slice(0, 110), (r.failure() && r.failure().errorText) || ''); });
   page.on('response', async r => {
     const u = r.url();
-    if (/oauth\.blink\.sv\/oauth2\/token|dashboard\.blink\.sv\/(api|account|settings|keys|dashboard|$)|consent\.blink\.sv/.test(u) || /oauth\.blink\.sv\/oauth2\/auth/.test(u)) {
+    if (/oauth\.blink\.sv\/oauth2\/token|dashboard\.blink\.sv\/(api|account|settings|keys|dashboard|$)|consent\.blink\.sv/.test(u) || /oauth\.blink\.sv\/oauth2\/auth/.test(u) || (/geevisit\.com|geetest\.com/.test(u) && /validate|ajax|result|get\.php/.test(u))) {
       let b = ''; try { b = await r.text(); } catch (e) { }
       const req = r.request();
       if (R.net.length < 80) R.net.push({ url: u.slice(0, 160), method: req.method(), status: r.status(), ct: (r.headers()['content-type'] || '').slice(0, 40), req: (req.postData() || '').slice(0, 500), body: b.slice(0, 1800) });
@@ -84,67 +84,68 @@ async function gql(token, query, variables) {
   await sleep(200);
   await page.click('button#accept');
 
-  // 3. GeeTest
-  let g = null;
-  for (let i = 0; i < 40; i++) { await sleep(500); await page.evaluate(GT).catch(() => { }); g = await page.evaluate(() => window.__gtGeom && window.__gtGeom()).catch(() => null); if (g && g.ok && g.hole && g.piece && g.knob) break; }
-  log('GEO0', JSON.stringify(g && { ok: g.ok, hole: g.hole, piece: g.piece, knob: g.knob }));
-  if (!g || !g.hole || !g.piece || !g.knob) {
-    await page.screenshot({ path: OUT + '_nogeo.png' });
-    log('NO_GEO_TEXT', (await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' '))).slice(-400));
-    throw new Error('no geetest geometry');
+  // 3. GeeTest: template-match shift + retries
+  async function waitShift() {
+    let g = null;
+    for (let i = 0; i < 40; i++) { await sleep(500); await page.evaluate(GT).catch(() => { }); g = await page.evaluate(() => window.__gtShift && window.__gtShift()).catch(() => null); if (g && g.ok && g.piece && g.knob && g.conf > 0.5) break; }
+    return g;
   }
-  const dx = g.hole.x0 - g.piece.x0;
-  const kx = g.knob.cx, ky = g.knob.cy;
-  log('DRAG dx=' + dx, 'holeW=' + (g.hole.x1 - g.hole.x0), 'pieceW=' + (g.piece.x1 - g.piece.x0));
-  await page.evaluate(async ([kx, ky, dx]) => {
-    const btn = document.querySelector('.geetest_slider_button');
-    const sleep = ms => new Promise(r => setTimeout(r, ms));
-    const pid = 7 + Math.floor(Math.random() * 100);
-    const ev = (type, x, y, extra) => btn.dispatchEvent(new PointerEvent(type, Object.assign({ bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: pid, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1 }, extra || {})));
-    ev('pointerdown', kx, ky, { button: 0, buttons: 1 });
-    await sleep(60 + Math.random() * 60);
-    const steps = 36;
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-      const x = kx + dx * e + (t > 0.9 ? (Math.random() - 0.5) * 1.0 : 0);
-      const y = ky + (Math.random() - 0.5) * 1.2;
-      ev('pointermove', x, y);
-      await sleep(12 + Math.random() * 22 + (t > 0.85 ? 25 : 0));
+  async function gtResult(ms) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      await sleep(600);
+      const last = R.net.filter(n => /geevisit|geetest/.test(n.url)).slice(-3);
+      if (last.some(n => /"success"\s*:\s*(1|true)/.test(n.body))) return { ok: true, via: 'ajax', body: last[last.length - 1].body.slice(0, 200) };
+      const box = await page.evaluate(() => { const b = document.querySelector('.geetest_panel_box'); return b ? { has: true, txt: (b.innerText || '').replace(/\s+/g, ' ').slice(0, 140) } : { has: false, txt: '' }; }).catch(() => ({ has: false }));
+      if (!box.has) return { ok: true, via: 'closed' };
+      if (/beat|success|congrat|通过|成功/i.test(box.txt)) return { ok: true, via: 'panel', body: box.txt };
     }
-    ev('pointermove', kx + dx, ky);
-    await sleep(120 + Math.random() * 150);
-  }, [kx, ky, dx]);
-  // corrective
-  let gg = await page.evaluate(() => window.__gtGeom && window.__gtGeom()).catch(() => null);
-  if (gg && gg.ok && gg.piece && Math.abs(gg.hole.x0 - gg.piece.x0) > 1) {
-    const rem = gg.hole.x0 - gg.piece.x0;
-    log('CORRECT rem=' + rem);
-    await page.evaluate(async ([rem]) => {
+    const box = await page.evaluate(() => { const b = document.querySelector('.geetest_panel_box'); return b ? (b.innerText || '').replace(/\s+/g, ' ').slice(0, 140) : ''; }).catch(() => '');
+    return { ok: false, body: box };
+  }
+  let gtOk = false;
+  for (let attempt = 1; attempt <= 3 && !gtOk; attempt++) {
+    let g = await waitShift();
+    if (!g || !g.ok) { log('NO_GEO', attempt, JSON.stringify(g)); break; }
+    await sleep(700);
+    const g2 = await page.evaluate(() => window.__gtShift && window.__gtShift()).catch(() => null);
+    if (g2 && g2.ok && g2.shift !== g.shift) { log('GEO_UNSTABLE', g.shift, '->', g2.shift); g = g2; }
+    log('GEO', attempt, JSON.stringify({ shift: g.shift, conf: g.conf, pieceN: g.pieceN, holeN: g.holeN, piece: g.piece, knob: g.knob, W: g.W, scaleX: g.scaleX }));
+    const dx = g.shift, kx = g.knob.cx, ky = g.knob.cy;
+    await page.evaluate(async ([kx, ky, dx]) => {
       const btn = document.querySelector('.geetest_slider_button');
-      const g0 = window.__gtGeom();
       const sleep = ms => new Promise(r => setTimeout(r, ms));
-      const pid = 999;
-      const r = btn.getBoundingClientRect(); const kx = r.x + r.width / 2, ky = r.y + r.height / 2;
-      for (let i = 1; i <= 6; i++) { btn.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, clientX: kx + rem * i / 6, clientY: ky, pointerId: pid, pointerType: 'mouse', isPrimary: true, buttons: 1 })); await sleep(25); }
-    }, [rem]);
-    await sleep(120);
+      const pid = 7 + Math.floor(Math.random() * 100);
+      const ev = (type, x, y, extra) => btn.dispatchEvent(new PointerEvent(type, Object.assign({ bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: pid, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1 }, extra || {})));
+      ev('pointerdown', kx, ky, { button: 0, buttons: 1 });
+      await sleep(60 + Math.random() * 60);
+      const steps = 36;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        const x = kx + dx * e + (t > 0.9 ? (Math.random() - 0.5) * 0.8 : 0);
+        const y = ky + (Math.random() - 0.5) * 1.2;
+        ev('pointermove', x, y);
+        await sleep(12 + Math.random() * 20 + (t > 0.85 ? 25 : 0));
+      }
+      ev('pointermove', kx + dx, ky);
+      await sleep(120 + Math.random() * 120);
+    }, [kx, ky, dx]);
+    await page.evaluate(() => {
+      const btn = document.querySelector('.geetest_slider_button');
+      const r = btn.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      for (let pid = 0; pid <= 110; pid++) btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: pid, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x, clientY: y }));
+    });
+    const gr = await gtResult(9000);
+    log('GT_RESULT', attempt, JSON.stringify(gr));
+    if (gr.ok) { gtOk = true; break; }
+    // retry: refresh widget
+    const rf = await page.$('.geetest_refresh, .geetest_reset_tip_content, .geetest_ghost_refresh');
+    if (rf) await rf.click().catch(() => { });
+    await sleep(3000);
   }
-  await page.evaluate(() => {
-    const btn = document.querySelector('.geetest_slider_button');
-    const r = btn.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2;
-    for (let pid = 0; pid <= 110; pid++) btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: pid, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 0 }));
-    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x, clientY: y }));
-  });
-  let gtxt = '';
-  for (let i = 0; i < 25; i++) {
-    await sleep(1000);
-    gtxt = await page.evaluate(() => (document.querySelector('.geetest_panel_box')?.innerText || '').replace(/\s+/g, ' ').slice(0, 120)).catch(() => '');
-    log('POST' + i, 'hasBox=' + (await page.evaluate(() => !!document.querySelector('.geetest_panel_box')).catch(() => false)), 'panel=' + JSON.stringify(gtxt));
-    const hasBox = await page.evaluate(() => !!document.querySelector('.geetest_panel_box')).catch(() => false);
-    if (!hasBox || /success|成功|通过|congrat/i.test(gtxt)) break;
-  }
-  log('GEETEST_DONE');
+  log('GEETEST_DONE', 'ok=' + gtOk);
   await page.screenshot({ path: OUT + '_aftercaptcha.png' }).catch(() => { });
 
   // 4. find OTP input (server action handled GeeTest and (hopefully) sent SMS)
@@ -161,9 +162,10 @@ async function gql(token, query, variables) {
   log('AFTER_GT_TEXT', st.text.slice(0, 500));
   log('AFTER_GT_INPUTS', JSON.stringify(st.inputs));
   let otpInput = null;
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 45; i++) {
     st = await inspect();
-    if (/UnauthorizedIP|Not authorized|error/i.test(st.text) && st.inputs.filter(x => /code|otp|pin/i.test((x.name || '') + (x.id || '') + (x.autocomplete || ''))).length === 0) break;
+    if (i % 10 === 0) log('WAIT_OTP_UI', i, st.url.slice(0, 100), JSON.stringify(st.text.slice(0, 200)));
+    if (/UnauthorizedIP|Not authorized|Something went wrong|invalid code/i.test(st.text) && st.inputs.filter(x => /code|otp|pin/i.test((x.name || '') + (x.id || '') + (x.autocomplete || ''))).length === 0) break;
     otpInput = st.inputs.find(x => /code|otp|pin/i.test((x.name || '') + (x.id || '') + (x.autocomplete || '') + (x.inputmode || '')) || x.autocomplete === 'one-time-code') || null;
     if (otpInput && st.inputs.length > 0 && st.buttons.some(b => b.type === 'submit' || b.id === 'accept')) break;
     await sleep(1000);
