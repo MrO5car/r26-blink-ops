@@ -1,0 +1,22 @@
+name: r32-probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-14-xlarge, macos-15-xlarge, macos-14-large, macos-15-large, macos-13, macos-latest, macos-15-intel, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - name: info
+        run: |
+          echo "LABEL=${{ matrix.os }}"
+          uname -a
+          uname -m
+          sw_vers
+          sysctl -n hw.model machdep.cpu.brand_string 2>/dev/null || true
