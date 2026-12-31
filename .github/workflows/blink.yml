@@ -1,0 +1,46 @@
+name: blink-reg
+on:
+  push:
+    paths:
+      - '.github/workflows/blink.yml'
+  workflow_dispatch:
+jobs:
+  reg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: egress check
+        run: |
+          IP=$(curl -s --max-time 15 https://api.ipify.org || true)
+          echo "EGRESS_IP=$IP"
+          curl -s --max-time 25 "https://proxycheck.io/v2/${IP}?vpn=1&asn=1&risk=1&time=1" || true
+          echo
+          curl -s --max-time 15 -o /dev/null -w 'consent=%{http_code} dashboard=%{http_code}\n' https://consent.blink.sv/ || true
+      - name: install
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i playwright@1.49.1 --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: run
+        env:
+          PHONE: '+16722039431'
+          COUNTRY: 'US'
+          CHANNEL: 'SMS'
+          SMS_URL: 'https://www.receivesmsonline.net/receive-sms-online-16722039431.html'
+          OTP_MAX: '240'
+        run: |
+          xvfb-run -a node blink_gh.js 2>&1 | tee run.log
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blink-out
+          path: |
+            result.json
+            run.log
+            *.png
+            state.json
