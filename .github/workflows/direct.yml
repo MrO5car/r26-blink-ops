@@ -1,0 +1,46 @@
+name: blink-direct
+on:
+  push:
+    paths:
+      - '.github/workflows/direct.yml'
+  workflow_dispatch:
+jobs:
+  direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: egress
+        run: |
+          IP=$(curl -s --max-time 15 https://api.ipify.org || true)
+          echo "EGRESS_IP=$IP"
+          curl -s --max-time 20 "https://proxycheck.io/v2/${IP}?vpn=1&asn=1&risk=1&time=1" | head -c 800
+          echo
+      - name: install
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm i playwright@1.49.1 --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: direct1
+        run: |
+          xvfb-run -a node direct_code_test.js '+16722039431' sms dc1 2>&1 | tee dc1.log
+          echo "== dc1 summary =="; grep -E 'CAPTCHA|SHIFT|GETVALIDATE|CODE_RESP|ERR' dc1.log || true
+      - name: direct2 spoof8
+        if: always()
+        run: |
+          if grep -q '"success":true' dc1.log; then echo "direct1 already success"; exit 0; fi
+          SPOOF_IP=8.8.8.8 xvfb-run -a node direct_code_test.js '+16722039431' sms dc2 2>&1 | tee dc2.log || true
+          echo "== dc2 summary =="; grep -E 'CAPTCHA|SHIFT|GETVALIDATE|CODE_RESP|ERR' dc2.log || true
+      - name: sms snapshot
+        if: always()
+        run: |
+          node -e '
+          const url="https://www.receivesmsonline.net/receive-sms-online-16722039431.html";
+          (async()=>{ for(let i=0;i<12;i++){ let t=""; try{ const r=await fetch(url+"?t="+Date.now()); t=await r.text(); }catch(e){ console.log("FETCH_ERR",e.message); }
+            const rows=[...t.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(m=>m[1].replace(/<[^>]+>/g," ").replace(/&amp;/g,"&").replace(/\s+/g," ").trim()).slice(0,6);
+            console.log("SMS_SNAPSHOT", new Date().toISOString(), JSON.stringify(rows));
+            await new Promise(r=>setTimeout(r,5000)); } })();
+          ' 2>&1 | tee sms.log
