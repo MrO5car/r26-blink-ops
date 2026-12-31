@@ -14,11 +14,15 @@ on:
         description: 'full | probe | assert'
         required: false
         default: 'full'
+      runner:
+        description: 'macos runner label'
+        required: false
+        default: 'macos-15'
 permissions:
   contents: read
 jobs:
   attest:
-    runs-on: macos-14
+    runs-on: ${{ github.event.inputs.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
